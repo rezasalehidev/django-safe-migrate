@@ -61,7 +61,7 @@ def format_pretty_report(report: ScanReport, use_color: bool = True) -> str:
 
     out = [
         "",
-        f"{_c('django-safe-migrate', 'bold', use_color)}  {_c('(Zero-Downtime Migration Auditor)', 'gray', use_color)}",
+        f"{_c('django-migrate-doctor', 'bold', use_color)}  {_c('(Zero-Downtime Migration Auditor)', 'gray', use_color)}",
         _c("-" * 64, "gray", use_color),
         f"Scanned {summary.files_scanned} migration file(s) in {summary.duration_ms}ms",
         f"Safety Score: {_c(f'{summary.score}/100 (Grade {summary.grade})', score_color, use_color)}",
@@ -123,7 +123,7 @@ def format_sarif_report(report: ScanReport) -> str:
             {
                 "tool": {
                     "driver": {
-                        "name": "django-safe-migrate",
+                        "name": "django-migrate-doctor",
                         "version": "0.1.0",
                         "rules": rules,
                     }

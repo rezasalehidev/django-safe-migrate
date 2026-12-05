@@ -72,7 +72,10 @@ def load_config(root: Path, explicit_path: str | None = None) -> dict[str, objec
     if pyproject.is_file():
         try:
             data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
-            tool_cfg = data.get("tool", {}).get("django-safe-migrate", {})
+            tool_section = data.get("tool", {})
+            tool_cfg = tool_section.get("django-migrate-doctor") or tool_section.get(
+                "django-safe-migrate", {}
+            )
             return tool_cfg if isinstance(tool_cfg, dict) else {}
         except (OSError, tomllib.TOMLDecodeError):
             return {}

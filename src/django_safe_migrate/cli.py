@@ -14,7 +14,7 @@ from .types import FailThreshold, OutputFormat, ScanOptions
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="django-safe-migrate",
+        prog="django-migrate-doctor",
         description="AST-powered zero-downtime migration linter for Django.",
     )
     parser.add_argument("dir", nargs="?", default=".", help="Django project root directory")

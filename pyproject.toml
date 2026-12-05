@@ -3,7 +3,7 @@ requires = ["hatchling>=1.24.0"]
 build-backend = "hatchling.build"
 
 [project]
-name = "django-safe-migrate"
+name = "django-migrate-doctor"
 version = "0.1.0"
 description = "Zero-downtime & AST-powered Django migration linter — catches table-locking AddField/AlterField, non-concurrent indexes, destructive drops/renames, direct model imports, and merge conflicts without a live DB."
 readme = "README.md"
@@ -56,8 +56,8 @@ Repository = "https://github.com/rezasalehidev/django-safe-migrate"
 Issues = "https://github.com/rezasalehidev/django-safe-migrate/issues"
 
 [project.scripts]
-django-safe-migrate = "django_safe_migrate.cli:main"
-dsm = "django_safe_migrate.cli:main"
+django-migrate-doctor = "django_safe_migrate.cli:main"
+dmd = "django_safe_migrate.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/django_safe_migrate"]

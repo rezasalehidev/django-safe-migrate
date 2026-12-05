@@ -1,19 +1,19 @@
-# django-safe-migrate
+# django-migrate-doctor
 
-[![PyPI version](https://img.shields.io/pypi/v/django-safe-migrate.svg)](https://pypi.org/project/django-safe-migrate/)
-[![Python versions](https://img.shields.io/pypi/pyversions/django-safe-migrate.svg)](https://pypi.org/project/django-safe-migrate/)
+[![PyPI version](https://img.shields.io/pypi/v/django-migrate-doctor.svg)](https://pypi.org/project/django-migrate-doctor/)
+[![Python versions](https://img.shields.io/pypi/pyversions/django-migrate-doctor.svg)](https://pypi.org/project/django-migrate-doctor/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-**Zero-downtime & AST-powered migration linter for Django 4.2 / 5.x+.**  
+**Zero-downtime & AST-powered migration doctor for Django 4.2 / 5.x+.**  
 Catch table-locking `AddField`/`AlterField` operations, blocking indexes, destructive `RemoveField`/`RenameField` drops, direct model imports, missing `reverse_code`, and merge-conflict migration prefixes **without connecting to a live database**.
 
-> Zero runtime dependencies. Works both as a standalone CLI (`django-safe-migrate` / `dsm`) in CI and as an optional Django management command (`python manage.py safe_migrate`).
+> Zero runtime dependencies. Works both as a standalone CLI (`django-migrate-doctor` / `dmd`) in CI and as an optional Django management command (`python manage.py safe_migrate`).
 
 ---
 
 ## Table of Contents
 
-- [Why django-safe-migrate?](#why-django-safe-migrate)
+- [Why django-migrate-doctor?](#why-django-migrate-doctor)
 - [Installation](#installation)
 - [Quick Start](#quick-start)
 - [Sample Output](#sample-output)
@@ -26,14 +26,14 @@ Catch table-locking `AddField`/`AlterField` operations, blocking indexes, destru
 
 ---
 
-## Why django-safe-migrate?
+## Why django-migrate-doctor?
 
 Migrations that pass locally on an empty SQLite/Postgres table can cause production outages on live traffic:
 - **PostgreSQL / MySQL Table Locks**: Non-nullable `AddField`, `AlterField(..., null=False)`, or non-concurrent `AddIndex` locks table writes.
 - **Rolling Deploy Crashes**: `RemoveField`, `DeleteModel`, or `RenameField` breaks already-running application containers before the rollout finishes.
 - **Broken History & Rollbacks**: Direct `from app.models import ...` imports and `RunPython` missing `reverse_code` fail later in the project lifecycle.
 
-`django-safe-migrate` parses every migration file with Python's `ast` module in milliseconds and gives you concrete Expand/Contract fixes.
+`django-migrate-doctor` parses every migration file with Python's `ast` module in milliseconds and gives you concrete Expand/Contract fixes.
 
 ---
 
@@ -41,19 +41,19 @@ Migrations that pass locally on an empty SQLite/Postgres table can cause product
 
 ```bash
 # uv (recommended)
-uv add --dev django-safe-migrate
+uv add --dev django-migrate-doctor
 
 # pip
-pip install django-safe-migrate
+pip install django-migrate-doctor
 
 # With optional Django management command support
-pip install "django-safe-migrate[django]"
+pip install "django-migrate-doctor[django]"
 ```
 
 Run on demand without installing:
 
 ```bash
-uvx django-safe-migrate
+uvx django-migrate-doctor
 ```
 
 ---
@@ -61,15 +61,15 @@ uvx django-safe-migrate
 ## Quick Start
 
 ```bash
-django-safe-migrate
+django-migrate-doctor
 # Short alias:
-dsm
+dmd
 ```
 
 Scan a specific project directory with a CI failure gate:
 
 ```bash
-django-safe-migrate . --fail-on high
+django-migrate-doctor . --fail-on high
 ```
 
 ---
@@ -77,7 +77,7 @@ django-safe-migrate . --fail-on high
 ## Sample Output
 
 ```text
-django-safe-migrate  (Zero-Downtime Migration Auditor)
+django-migrate-doctor  (Zero-Downtime Migration Auditor)
 ----------------------------------------------------------------
 Scanned 14 migration file(s) in 12ms
 Safety Score: 70/100 (Grade C)
@@ -112,7 +112,7 @@ Findings: 2 total (1 critical, 1 high, 0 medium, 0 low)
 List all rules anytime:
 
 ```bash
-dsm --rules
+dmd --rules
 ```
 
 ---
@@ -148,7 +148,7 @@ migrations.RemoveField(model_name="order", name="legacy_note"),
 Configure via `pyproject.toml` or `.dsmrc.json`:
 
 ```toml
-[tool.django-safe-migrate]
+[tool.django-migrate-doctor]
 ignore_rules = ["DSM007"]
 ignore_paths = ["legacy_app/migrations"]
 fail_on = "high"
@@ -163,17 +163,17 @@ name: Django Migration Safety
 on: [push, pull_request]
 
 jobs:
-  safe-migrate:
+  migrate-doctor:
     runs-on: ubuntu-latest
     permissions:
       security-events: write
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v4
-      - run: uvx django-safe-migrate . --format sarif --fail-on none > dsm.sarif
+      - run: uvx django-migrate-doctor . --format sarif --fail-on none > dmd.sarif
       - uses: github/codeql-action/upload-sarif@v3
         with:
-          sarif_file: dsm.sarif
+          sarif_file: dmd.sarif
 ```
 
 ---
