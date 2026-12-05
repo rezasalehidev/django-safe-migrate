@@ -1,0 +1,70 @@
+[build-system]
+requires = ["hatchling>=1.24.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "django-safe-migrate"
+version = "0.1.0"
+description = "Zero-downtime & AST-powered Django migration linter — catches table-locking AddField/AlterField, non-concurrent indexes, destructive drops/renames, direct model imports, and merge conflicts without a live DB."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [
+  { name = "rezasalehidev", email = "rezasalehidev@gmail.com" },
+]
+keywords = [
+  "django",
+  "migrations",
+  "linter",
+  "zero-downtime",
+  "postgresql",
+  "ast",
+  "sarif",
+  "ci",
+  "cli",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Framework :: Django",
+  "Framework :: Django :: 4.2",
+  "Framework :: Django :: 5.0",
+  "Framework :: Django :: 5.1",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: Quality Assurance",
+]
+dependencies = []
+
+[project.optional-dependencies]
+django = ["Django>=4.2"]
+
+[dependency-groups]
+dev = [
+  "pytest>=8.0.0",
+  "ruff>=0.6.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/rezasalehidev/django-safe-migrate"
+Repository = "https://github.com/rezasalehidev/django-safe-migrate"
+Issues = "https://github.com/rezasalehidev/django-safe-migrate/issues"
+
+[project.scripts]
+django-safe-migrate = "django_safe_migrate.cli:main"
+dsm = "django_safe_migrate.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/django_safe_migrate"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
