@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "django-migrate-doctor"
-version = "0.1.0"
+version = "0.2.0"
 description = "Zero-downtime & AST-powered Django migration linter — catches table-locking AddField/AlterField, non-concurrent indexes, destructive drops/renames, direct model imports, and merge conflicts without a live DB."
 readme = "README.md"
 license = { text = "MIT" }

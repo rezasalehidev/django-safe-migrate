@@ -1,10 +1,11 @@
-"""Pretty terminal, JSON, and SARIF v2.1.0 report formatters."""
+"""Pretty terminal, JSON, SARIF v2.1.0, Markdown, and GitHub Actions report formatters."""
 
 from __future__ import annotations
 
 import json
 from dataclasses import asdict
 
+from ._version import __version__
 from .rules import RULE_MAP
 from .types import MigrationFinding, ScanReport, Severity
 
@@ -59,17 +60,40 @@ def format_pretty_report(report: ScanReport, use_color: bool = True) -> str:
     assert summary is not None
     score_color = "green" if summary.score >= 80 else "yellow"
 
+    counts_note = (
+        f"Findings: {summary.total} total "
+        f"({summary.critical} critical, {summary.high} high, "
+        f"{summary.medium} medium, {summary.low} low)"
+    )
+    extra_parts: list[str] = []
+    if summary.suppressed > 0:
+        extra_parts.append(f"{summary.suppressed} suppressed")
+    if summary.baselined > 0:
+        extra_parts.append(f"{summary.baselined} baselined")
+    if extra_parts:
+        counts_note += f" [{', '.join(extra_parts)}]"
+
     out = [
         "",
         f"{_c('django-migrate-doctor', 'bold', use_color)}  {_c('(Zero-Downtime Migration Auditor)', 'gray', use_color)}",
         _c("-" * 64, "gray", use_color),
         f"Scanned {summary.files_scanned} migration file(s) in {summary.duration_ms}ms",
         f"Safety Score: {_c(f'{summary.score}/100 (Grade {summary.grade})', score_color, use_color)}",
-        f"Findings: {summary.total} total ({summary.critical} critical, {summary.high} high, {summary.medium} medium, {summary.low} low)",
+        counts_note,
     ]
 
     if not report.findings:
-        out.extend(["", _c("  ✓ All scanned Django migrations look safe for zero-downtime deploy.", "green", use_color), ""])
+        out.extend(
+            [
+                "",
+                _c(
+                    "  ✓ All scanned Django migrations look safe for zero-downtime deploy.",
+                    "green",
+                    use_color,
+                ),
+                "",
+            ]
+        )
         return "\n".join(out)
 
     out.append("")
@@ -124,7 +148,7 @@ def format_sarif_report(report: ScanReport) -> str:
                 "tool": {
                     "driver": {
                         "name": "django-migrate-doctor",
-                        "version": "0.1.0",
+                        "version": __version__,
                         "rules": rules,
                     }
                 },
@@ -151,3 +175,81 @@ def format_sarif_report(report: ScanReport) -> str:
         ],
     }
     return json.dumps(sarif, indent=2)
+
+
+def format_markdown_report(report: ScanReport) -> str:
+    """Format a scan report as GitHub-flavored Markdown suitable for PR comments."""
+    summary = report.summary
+    assert summary is not None
+
+    lines = [
+        "## django-migrate-doctor Report",
+        "",
+        (
+            f"**Safety Score:** `{summary.score}/100` (Grade **{summary.grade}**) | "
+            f"**Files Scanned:** {summary.files_scanned} | "
+            f"**Duration:** {summary.duration_ms}ms"
+        ),
+        "",
+        "| Total | Critical | High | Medium | Low | Suppressed | Baselined |",
+        "| :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+        (
+            f"| {summary.total} | {summary.critical} | {summary.high} | "
+            f"{summary.medium} | {summary.low} | {summary.suppressed} | {summary.baselined} |"
+        ),
+        "",
+    ]
+
+    if not report.findings:
+        lines.append("All scanned Django migrations look safe for zero-downtime deploy.")
+        return "\n".join(lines)
+
+    lines.append("### Findings")
+    lines.append("")
+    for idx, f in enumerate(report.findings, start=1):
+        lines.extend(
+            [
+                f"#### {idx}. `[{f.severity.upper()}]` {f.rule_id} — {f.title}",
+                f"- **Location:** `{f.file_path}:{f.line}:{f.column}`",
+                f"- **Issue:** {f.message}",
+                f"- **Fix:** {f.recommendation}",
+            ]
+        )
+        if f.fix_example:
+            lines.extend(["", "```python", f.fix_example, "```"])
+        lines.append("")
+    return "\n".join(lines).rstrip()
+
+
+def _escape_github_data(text: str) -> str:
+    return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def _escape_github_prop(text: str) -> str:
+    return (
+        _escape_github_data(text)
+        .replace(":", "%3A")
+        .replace(",", "%2C")
+    )
+
+
+def _github_level(severity: Severity) -> str:
+    if severity in {"critical", "high"}:
+        return "error"
+    if severity == "medium":
+        return "warning"
+    return "notice"
+
+
+def format_github_report(report: ScanReport) -> str:
+    """Format findings as GitHub Actions workflow annotation commands."""
+    lines: list[str] = []
+    for f in report.findings:
+        level = _github_level(f.severity)
+        title = _escape_github_prop(f"{f.rule_id}: {f.title}")
+        file_prop = _escape_github_prop(f.file_path)
+        body = _escape_github_data(f"{f.message} Fix: {f.recommendation}")
+        lines.append(
+            f"::{level} file={file_prop},line={f.line},col={f.column},title={title}::{body}"
+        )
+    return "\n".join(lines)

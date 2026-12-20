@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import re
 
-from .types import MigrationFinding, RuleDefinition
+from .types import MigrationFinding, PresetName, RuleDefinition
 
 RULE_DEFINITIONS: tuple[RuleDefinition, ...] = (
     RuleDefinition(
@@ -69,7 +69,7 @@ RULE_DEFINITIONS: tuple[RuleDefinition, ...] = (
         title="RunSQL Missing reverse_sql or Destructive Raw DDL",
         severity="medium",
         category="rollback",
-        description="RunSQL without reverse_sql cannot be reversed, and raw DROP/TRUNCATE statements risk data loss.",
+        description="RunSQL without reverse_sql cannot be reversed, and raw DROP/TRUNCATE/RENAME statements risk data loss or downtime.",
     ),
     RuleDefinition(
         id="DSM010",
@@ -92,11 +92,69 @@ RULE_DEFINITIONS: tuple[RuleDefinition, ...] = (
         category="correctness",
         description="Calling datetime.now() or timezone.now() with () bakes a single static timestamp into the migration instead of passing the callable.",
     ),
+    RuleDefinition(
+        id="DSM013",
+        title="ForeignKey or OneToOneField Addition Locks Referenced Table",
+        severity="high",
+        category="locking",
+        description="Adding a ForeignKey or OneToOneField with db_constraint=True (default) locks both the target and referenced tables during validation.",
+    ),
+    RuleDefinition(
+        id="DSM014",
+        title="Broken Local Migration Dependency",
+        severity="high",
+        category="conflict",
+        description="A migration declares a dependency on another migration in a local app that does not exist (and is not replaced by a squashed migration).",
+    ),
+    RuleDefinition(
+        id="DSM015",
+        title="Multiple Unmerged Migration Heads in App",
+        severity="high",
+        category="conflict",
+        description="An app has multiple leaf migrations with different names/prefixes, indicating an unmerged branch conflict in the dependency graph.",
+    ),
+    RuleDefinition(
+        id="DSM016",
+        title="Circular Migration Dependency",
+        severity="critical",
+        category="conflict",
+        description="A cycle exists in the migration dependency graph, preventing Django from resolving a valid migration order.",
+    ),
 )
 
 RULE_MAP: dict[str, RuleDefinition] = {rule.id: rule for rule in RULE_DEFINITIONS}
 
-_DESTRUCTIVE_SQL_RE = re.compile(r"\b(?:DROP\s+TABLE|TRUNCATE\s+TABLE|DROP\s+COLUMN)\b", re.IGNORECASE)
+RULE_PRESETS: dict[PresetName, tuple[str, ...]] = {
+    "strict": tuple(rule.id for rule in RULE_DEFINITIONS),
+    "zero-downtime": (
+        "DSM001",
+        "DSM002",
+        "DSM003",
+        "DSM004",
+        "DSM005",
+        "DSM006",
+        "DSM010",
+        "DSM011",
+        "DSM013",
+        "DSM014",
+        "DSM015",
+        "DSM016",
+    ),
+    "locking": ("DSM001", "DSM004", "DSM005", "DSM006", "DSM010", "DSM013"),
+    "rollback": ("DSM007", "DSM008", "DSM009", "DSM012"),
+}
+
+_DESTRUCTIVE_SQL_RE = re.compile(
+    r"\b(?:DROP\s+(?:TABLE|COLUMN|SCHEMA|DATABASE)|TRUNCATE\s+(?:TABLE\s+)?)\b"
+    r"|\bDROP\s+INDEX\b(?!\s+CONCURRENTLY\b)"
+    r"|\bALTER\s+TABLE\b[^;]*\bRENAME\b",
+    re.IGNORECASE,
+)
+
+_CONCURRENT_SQL_RE = re.compile(
+    r"\b(?:CREATE\s+(?:UNIQUE\s+)?INDEX|DROP\s+INDEX|REINDEX(?:\s+\w+)?)\s+CONCURRENTLY\b",
+    re.IGNORECASE,
+)
 
 
 def _dotted_name(node: ast.AST) -> str:
@@ -216,20 +274,48 @@ def _is_inside_state_operations_only(call: ast.Call, parents: dict[ast.AST, ast.
     return False
 
 
+def _extract_field_call(call: ast.Call) -> ast.Call | None:
+    field_node = _get_kwarg(call, "field")
+    if field_node is None and len(call.args) >= 3:
+        field_node = call.args[2]
+    return field_node if isinstance(field_node, ast.Call) else None
+
+
+def _check_blocking_index_kwargs(
+    field_node: ast.Call,
+    call: ast.Call,
+    file_path: str,
+    lines: list[str],
+    op_label: str,
+) -> list[MigrationFinding]:
+    db_index_arg = _get_kwarg(field_node, "db_index")
+    unique_arg = _get_kwarg(field_node, "unique")
+    if _is_bool_literal(db_index_arg, True) or _is_bool_literal(unique_arg, True):
+        return [
+            _make_finding(
+                rule_id="DSM004",
+                file_path=file_path,
+                node=call,
+                lines=lines,
+                message=f"{op_label} with `db_index=True` or `unique=True` creates a blocking index.",
+                recommendation="Keep the field unindexed first, then add an index via AddIndexConcurrently with `atomic = False`.",
+                fix_example="AddIndexConcurrently('Order', models.Index(fields=['status'], name='order_status_idx'))",
+            )
+        ]
+    return []
+
+
 def _check_add_field(
     call: ast.Call, file_path: str, lines: list[str]
 ) -> list[MigrationFinding]:
     findings: list[MigrationFinding] = []
-    field_node = _get_kwarg(call, "field")
-    if field_node is None and len(call.args) >= 3:
-        field_node = call.args[2]
-    if not isinstance(field_node, ast.Call):
+    field_node = _extract_field_call(call)
+    if field_node is None:
         return findings
 
     null_arg = _get_kwarg(field_node, "null")
     default_arg = _get_kwarg(field_node, "default")
-    db_index_arg = _get_kwarg(field_node, "db_index")
-    unique_arg = _get_kwarg(field_node, "unique")
+    field_class = _dotted_name(field_node.func).split(".")[-1]
 
     if not _is_bool_literal(null_arg, True):
         findings.append(
@@ -244,18 +330,22 @@ def _check_add_field(
             )
         )
 
-    if _is_bool_literal(db_index_arg, True) or _is_bool_literal(unique_arg, True):
-        findings.append(
-            _make_finding(
-                rule_id="DSM004",
-                file_path=file_path,
-                node=call,
-                lines=lines,
-                message="AddField with `db_index=True` or `unique=True` creates a blocking index.",
-                recommendation="Add the field unindexed first, then add an index via AddIndexConcurrently with `atomic = False`.",
-                fix_example="AddIndexConcurrently('Order', models.Index(fields=['status'], name='order_status_idx'))",
+    findings.extend(_check_blocking_index_kwargs(field_node, call, file_path, lines, "AddField"))
+
+    if field_class in {"ForeignKey", "OneToOneField"}:
+        db_constraint_arg = _get_kwarg(field_node, "db_constraint")
+        if not _is_bool_literal(db_constraint_arg, False):
+            findings.append(
+                _make_finding(
+                    rule_id="DSM013",
+                    file_path=file_path,
+                    node=call,
+                    lines=lines,
+                    message=f"AddField with `{field_class}` and `db_constraint=True` (default) locks both the target and referenced tables.",
+                    recommendation="Set `db_constraint=False` (and `db_index=False` + AddIndexConcurrently if needed), or validate the FK constraint separately with NOT VALID.",
+                    fix_example="migrations.AddField(\n    model_name='order',\n    name='customer',\n    field=models.ForeignKey(to='accounts.Customer', on_delete=models.CASCADE, null=True, db_constraint=False),\n)",
+                )
             )
-        )
 
     if isinstance(default_arg, ast.Call):
         fn_name = _dotted_name(default_arg.func)
@@ -278,15 +368,14 @@ def _check_add_field(
 def _check_alter_field(
     call: ast.Call, file_path: str, lines: list[str]
 ) -> list[MigrationFinding]:
-    field_node = _get_kwarg(call, "field")
-    if field_node is None and len(call.args) >= 3:
-        field_node = call.args[2]
-    if not isinstance(field_node, ast.Call):
+    field_node = _extract_field_call(call)
+    if field_node is None:
         return []
 
+    findings: list[MigrationFinding] = []
     null_arg = _get_kwarg(field_node, "null")
     if _is_bool_literal(null_arg, False):
-        return [
+        findings.append(
             _make_finding(
                 rule_id="DSM006",
                 file_path=file_path,
@@ -296,12 +385,19 @@ def _check_alter_field(
                 recommendation="Add an unvalidated CheckConstraint (`NOT VALID` on Postgres) first, validate concurrently, then enforce NOT NULL.",
                 fix_example="# Prefer validated CheckConstraint(check=Q(col__isnull=False)) before AlterField",
             )
-        ]
-    return []
+        )
+
+    findings.extend(_check_blocking_index_kwargs(field_node, call, file_path, lines, "AlterField"))
+    return findings
 
 
 def _check_run_python_and_sql(
-    call: ast.Call, op_name: str, file_path: str, lines: list[str]
+    call: ast.Call,
+    op_name: str,
+    file_path: str,
+    lines: list[str],
+    *,
+    atomic_false: bool = False,
 ) -> list[MigrationFinding]:
     if op_name == "RunPython":
         has_reverse = _get_kwarg(call, "reverse_code") is not None or len(call.args) >= 2
@@ -335,23 +431,40 @@ def _check_run_python_and_sql(
         )
 
     sql_arg = _get_kwarg(call, "sql") or (call.args[0] if call.args else None)
-    if (
-        isinstance(sql_arg, ast.Constant)
-        and isinstance(sql_arg.value, str)
-        and _DESTRUCTIVE_SQL_RE.search(sql_arg.value)
-    ):
+    reverse_sql_arg = _get_kwarg(call, "reverse_sql") or (
+        call.args[1] if len(call.args) >= 2 else None
+    )
+    sql_texts = [
+        arg.value
+        for arg in (sql_arg, reverse_sql_arg)
+        if isinstance(arg, ast.Constant) and isinstance(arg.value, str)
+    ]
+
+    if any(_DESTRUCTIVE_SQL_RE.search(text) for text in sql_texts):
         findings.append(
-                _make_finding(
-                    rule_id="DSM009",
-                    file_path=file_path,
-                    node=call,
-                    lines=lines,
-                    severity_override="critical",
-                    message="RunSQL executes destructive DDL (DROP/TRUNCATE).",
-                    recommendation="Ensure destructive SQL runs only after code no longer references the target column/table.",
-                    fix_example="# Move destructive DDL to a follow-up cleanup migration after deploy",
-                )
+            _make_finding(
+                rule_id="DSM009",
+                file_path=file_path,
+                node=call,
+                lines=lines,
+                severity_override="critical",
+                message="RunSQL executes destructive or table-locking DDL (DROP/TRUNCATE/RENAME).",
+                recommendation="Ensure destructive SQL runs only after code no longer references the target object, and use DROP INDEX CONCURRENTLY.",
+                fix_example="# Move destructive DDL to a follow-up cleanup migration after deploy",
             )
+        )
+    if any(_CONCURRENT_SQL_RE.search(text) for text in sql_texts) and not atomic_false:
+        findings.append(
+            _make_finding(
+                rule_id="DSM010",
+                file_path=file_path,
+                node=call,
+                lines=lines,
+                message="RunSQL executes a CONCURRENTLY operation without `atomic = False` on `class Migration`.",
+                recommendation="Set `atomic = False` inside `class Migration(migrations.Migration)`.",
+                fix_example="class Migration(migrations.Migration):\n    atomic = False",
+            )
+        )
     return findings
 
 
@@ -447,6 +560,10 @@ def scan_migration_ast(
         elif op_name == "AlterField":
             findings.extend(_check_alter_field(node, file_path, lines))
         elif op_name in {"RunPython", "RunSQL"}:
-            findings.extend(_check_run_python_and_sql(node, op_name, file_path, lines))
+            findings.extend(
+                _check_run_python_and_sql(
+                    node, op_name, file_path, lines, atomic_false=atomic_false
+                )
+            )
 
     return findings

@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
 **Zero-downtime & AST-powered migration doctor for Django 4.2 / 5.x+.**  
-Catch table-locking `AddField`/`AlterField` operations, blocking indexes, destructive `RemoveField`/`RenameField` drops, direct model imports, missing `reverse_code`, and merge-conflict migration prefixes **without connecting to a live database**.
+Catch table-locking `AddField`/`AlterField`/`ForeignKey` operations, blocking indexes, destructive `RemoveField`/`RenameField` drops, direct model imports, missing `reverse_code`, broken/circular dependency graphs, and merge-conflict heads **without connecting to a live database**.
 
 > Zero runtime dependencies. Works both as a standalone CLI (`django-migrate-doctor` / `dmd`) in CI and as an optional Django management command (`python manage.py safe_migrate`).
 
@@ -17,10 +17,13 @@ Catch table-locking `AddField`/`AlterField` operations, blocking indexes, destru
 - [Installation](#installation)
 - [Quick Start](#quick-start)
 - [Sample Output](#sample-output)
-- [Built-in Rules](#built-in-rules)
+- [Built-in Rules & Presets](#built-in-rules--presets)
+- [Git-Diff Incremental Scanning](#git-diff-incremental-scanning)
+- [Baseline Snapshots](#baseline-snapshots)
+- [Output Formats (Pretty, JSON, SARIF, Markdown, GitHub)](#output-formats-pretty-json-sarif-markdown-github)
 - [Django Management Command](#django-management-command)
 - [Suppressions & Configuration](#suppressions--configuration)
-- [GitHub Actions (SARIF)](#github-actions-sarif)
+- [GitHub Actions (SARIF & Annotations)](#github-actions-sarif--annotations)
 - [Development & Publishing](#development--publishing)
 - [License](#license)
 
@@ -29,9 +32,9 @@ Catch table-locking `AddField`/`AlterField` operations, blocking indexes, destru
 ## Why django-migrate-doctor?
 
 Migrations that pass locally on an empty SQLite/Postgres table can cause production outages on live traffic:
-- **PostgreSQL / MySQL Table Locks**: Non-nullable `AddField`, `AlterField(..., null=False)`, or non-concurrent `AddIndex` locks table writes.
+- **PostgreSQL / MySQL Table Locks**: Non-nullable `AddField`, `AlterField(..., null=False)`, `ForeignKey`/`OneToOneField` constraints, or non-concurrent `AddIndex` locks table writes.
 - **Rolling Deploy Crashes**: `RemoveField`, `DeleteModel`, or `RenameField` breaks already-running application containers before the rollout finishes.
-- **Broken History & Rollbacks**: Direct `from app.models import ...` imports and `RunPython` missing `reverse_code` fail later in the project lifecycle.
+- **Broken History & Dependency Graphs**: Direct `from app.models import ...` imports, `RunPython` missing `reverse_code`, broken dependencies, circular graphs, and multiple unmerged migration heads break deployments and rollbacks.
 
 `django-migrate-doctor` parses every migration file with Python's `ast` module in milliseconds and gives you concrete Expand/Contract fixes.
 
@@ -66,10 +69,17 @@ django-migrate-doctor
 dmd
 ```
 
-Scan a specific project directory with a CI failure gate:
+Scan a specific project directory or single migration file with a CI failure gate:
 
 ```bash
 django-migrate-doctor . --fail-on high
+dmd orders/migrations/0004_status.py
+```
+
+Check version:
+
+```bash
+dmd --version
 ```
 
 ---
@@ -92,27 +102,89 @@ Findings: 2 total (1 critical, 1 high, 0 medium, 0 low)
 
 ---
 
-## Built-in Rules
+## Built-in Rules & Presets
 
 | Rule ID | Severity | Category | What It Checks |
 | :--- | :--- | :--- | :--- |
 | `DSM001` | `critical` | Locking | `AddField` without `null=True` (table rewrite/lock or deploy crash). |
 | `DSM002` | `high` | Zero-Downtime | `RemoveField` / `DeleteModel` outside `SeparateDatabaseAndState(state_operations=...)`. |
 | `DSM003` | `critical` | Zero-Downtime | `RenameField` / `RenameModel` breaking live application pods. |
-| `DSM004` | `high` | Locking | `AddIndex`, `RemoveIndex`, `db_index=True`, or `unique=True` without concurrent index operations. |
+| `DSM004` | `high` | Locking | `AddIndex`, `RemoveIndex`, `db_index=True`, or `unique=True` (on `AddField`/`AlterField`) without concurrent index operations. |
 | `DSM005` | `high` | Locking | `AddConstraint`, `AlterUniqueTogether`, `AlterIndexTogether` validating under a table lock. |
 | `DSM006` | `high` | Locking | `AlterField` setting `null=False` directly. |
 | `DSM007` | `medium` | Rollback | `RunPython` missing `reverse_code`. |
 | `DSM008` | `high` | Integrity | Direct `from app.models import ...` instead of `apps.get_model()`. |
-| `DSM009` | `medium`/`critical` | Rollback | `RunSQL` missing `reverse_sql` or executing `DROP` / `TRUNCATE`. |
-| `DSM010` | `high` | Correctness | `AddIndexConcurrently` / `RemoveIndexConcurrently` missing `atomic = False`. |
+| `DSM009` | `medium`/`critical` | Rollback | `RunSQL` missing `reverse_sql` or executing `DROP` / `TRUNCATE` / `RENAME` / non-concurrent `DROP INDEX`. |
+| `DSM010` | `high` | Correctness | `AddIndexConcurrently`, `RemoveIndexConcurrently`, or `RunSQL(... CONCURRENTLY ...)` missing `atomic = False`. |
 | `DSM011` | `high` | Conflict | Multiple migration files sharing the same numeric prefix (`0004_*`) in an app. |
 | `DSM012` | `medium` | Correctness | Evaluated call (`default=timezone.now()`, `default=uuid.uuid4()`) baked into migration. |
+| `DSM013` | `high` | Locking | `AddField` with `ForeignKey` or `OneToOneField` and `db_constraint=True` (default), locking both tables. |
+| `DSM014` | `high` | Conflict | Broken local migration dependency referencing a non-existent migration in a local app. |
+| `DSM015` | `high` | Conflict | Multiple unmerged leaf migrations (heads) in an app's dependency graph, even with differing prefixes. |
+| `DSM016` | `critical` | Conflict | Circular migration dependency cycle across or within apps. |
 
 List all rules anytime:
 
 ```bash
 dmd --rules
+```
+
+### Rule Presets
+
+Use `--preset` (or `preset` in config) to target a focused rule group:
+
+- `strict`: All rules (`DSM001`–`DSM016`, default).
+- `zero-downtime`: Locking, destructive schema changes, and graph conflicts (`DSM001`–`DSM006`, `DSM010`, `DSM011`, `DSM013`–`DSM016`).
+- `locking`: Table-locking and concurrent index rules (`DSM001`, `DSM004`, `DSM005`, `DSM006`, `DSM010`, `DSM013`).
+- `rollback`: Rollback and historical integrity rules (`DSM007`, `DSM008`, `DSM009`, `DSM012`).
+
+```bash
+dmd --preset locking --fail-on high
+```
+
+---
+
+## Git-Diff Incremental Scanning
+
+In mature Django repositories with hundreds of historical migrations, gate pull requests only on newly added or edited migrations while still checking graph conflicts (`DSM011`, `DSM014`–`DSM016`) involving those files:
+
+```bash
+# Scan migrations changed or added since origin/main (including untracked files)
+dmd --since origin/main
+
+# Scan only uncommitted / untracked working-tree migrations
+dmd --changed-only
+
+# Target or exclude specific path substrings
+dmd --include-path orders/migrations --ignore-path legacy_app/migrations
+```
+
+---
+
+## Baseline Snapshots
+
+Adopt `django-migrate-doctor` in an existing codebase without fixing every legacy migration up front:
+
+```bash
+# 1. Snapshot existing findings to a baseline file
+dmd --write-baseline .dsm-baseline.json
+
+# 2. Enforce zero-downtime checks only on new/unbaselined findings in CI
+dmd --baseline .dsm-baseline.json --fail-on high
+```
+
+Findings are matched via line-independent fingerprints (`rule_id`, `file_path`, normalized code snippet) with multiplicity counting, so shifting line numbers elsewhere in a file won't invalidate your baseline.
+
+---
+
+## Output Formats (Pretty, JSON, SARIF, Markdown, GitHub)
+
+```bash
+dmd --format pretty     # Colorized terminal report (default)
+dmd --format json       # Machine-readable JSON with summary & findings
+dmd --format sarif      # SARIF v2.1.0 for GitHub Code Scanning
+dmd --format markdown   # PR-ready Markdown summary table + fix examples
+dmd --format github     # GitHub Actions workflow annotations (::error / ::warning)
 ```
 
 ---
@@ -132,6 +204,7 @@ Then run:
 
 ```bash
 python manage.py safe_migrate --fail-on high
+python manage.py safe_migrate --since origin/main --format markdown
 ```
 
 ---
@@ -149,14 +222,16 @@ Configure via `pyproject.toml` or `.dsmrc.json`:
 
 ```toml
 [tool.django-migrate-doctor]
+preset = "strict"
 ignore_rules = ["DSM007"]
 ignore_paths = ["legacy_app/migrations"]
+baseline = ".dsm-baseline.json"
 fail_on = "high"
 ```
 
 ---
 
-## GitHub Actions (SARIF)
+## GitHub Actions (SARIF & Annotations)
 
 ```yaml
 name: Django Migration Safety
@@ -169,7 +244,10 @@ jobs:
       security-events: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: astral-sh/setup-uv@v4
+      - run: uvx django-migrate-doctor . --since origin/main --format github --fail-on high
       - run: uvx django-migrate-doctor . --format sarif --fail-on none > dmd.sarif
       - uses: github/codeql-action/upload-sarif@v3
         with:
